@@ -22,6 +22,7 @@ rows. The records used here are::
     AllRed,101,...
     Recall,101,0,3,0,0,0,3,0,0      # 0 none, 1 min, 2 ped, 3 max, 4 coord(C-Max)
     DualEntry,101,...
+    Walk,101,...             # seconds; DontWalk and PedCalls (per hour) likewise
 
     [Volume]
     Volume Data
@@ -156,6 +157,9 @@ def parse_utdf(source: str | Path) -> tuple[dict[int, IntersectionTiming], dict[
                 red_clear_s=ar,
                 recall=_RECALL_CODES.get(int(recs.get("recall", {}).get(ph, 0)), "none"),  # type: ignore[arg-type]
                 dual_entry=bool(recs.get("dualentry", {}).get(ph, 0)),
+                walk_s=recs.get("walk", {}).get(ph, 0.0),
+                ped_clear_s=recs.get("dontwalk", {}).get(ph, 0.0),
+                ped_calls_ph=recs.get("pedcalls", {}).get(ph, 0.0),
             )
         timings[int_id] = IntersectionTiming(
             int_id=int_id,
@@ -218,6 +222,9 @@ def write_utdf(timings: dict[int, IntersectionTiming], path: str | Path,
         row("AllRed", lambda pp: pp.red_clear_s)
         row("Recall", lambda pp: rev_recall[pp.recall])
         row("DualEntry", lambda pp: int(pp.dual_entry))
+        row("Walk", lambda pp: pp.walk_s)
+        row("DontWalk", lambda pp: pp.ped_clear_s)
+        row("PedCalls", lambda pp: pp.ped_calls_ph)
     if volumes:
         w.writerow([])
         w.writerow(["[Volume]"])

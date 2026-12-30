@@ -46,6 +46,9 @@ def _run(payload: dict[str, Any]) -> dict[str, Any]:
     out["arterial_left_delay_s"] = float((left["served"] * left["mean_delay_s"]).sum() / left["served"].sum())
     coord = mv[mv["phase"].isin((2, 6))]
     out["arterial_arrivals_on_green"] = float((coord["served"] * coord["arrivals_on_green"]).sum() / coord["served"].sum())
+    out["stops_per_veh"] = float((w * mv["stop_rate"].fillna(0).to_numpy(float)).sum() / w.sum())
+    out["green_utilization"] = float(mv["used_green_s"].sum() / mv["green_s"].sum())
+    out["max_v_c"] = float(mv["v_c"].max())
     out["residual_queue"] = int(mv["residual_queue"].sum())
     out["movements"] = mv.to_dict("records")
     out["controllers"] = res.controllers.to_dict("records")
@@ -111,7 +114,8 @@ def run_study(config: str | Path, out_dir: str | Path, *, seeds: list[int], work
         "hcm_check": hcm_check(corridor, movements, controllers, "mindelay_actuated", list(dopt.offsets_s)),
     }
     metrics = ["EB_trip_delay_s", "WB_trip_delay_s", "EB_stops", "WB_stops", "network_delay_s",
-               "side_street_delay_s", "arterial_left_delay_s", "arterial_arrivals_on_green"]
+               "side_street_delay_s", "arterial_left_delay_s", "arterial_arrivals_on_green",
+               "stops_per_veh", "green_utilization", "max_v_c"]
     for sc in scenarios:
         sub = per_seed[per_seed["scenario"] == sc]
         summary["metrics"][sc] = {}
@@ -167,7 +171,9 @@ def plot_time_space(corridor: Corridor, plans: list[tuple[str, BandResult]], pat
     import matplotlib.pyplot as plt
 
     from ..timing.schedule import coord_green_windows
+    from .figures import STYLE
 
+    plt.rcParams.update(STYLE)
     c = corridor.cycle_s
     x = np.array([i.position_m for i in corridor.intersections])
     fig, axes = plt.subplots(1, len(plans), figsize=(6 * len(plans), 5), sharey=True, squeeze=False)
@@ -198,11 +204,11 @@ def plot_time_space(corridor: Corridor, plans: list[tuple[str, BandResult]], pat
     axes[0].legend(handles=[Line2D([], [], color="#2b8a3e", lw=4, label="phi2 EB green"),
                             Line2D([], [], color="#1c7ed6", lw=4, label="phi6 WB green"),
                             Line2D([], [], color="k", lw=1, ls="--", label="band edges")],
-                   loc="upper left", fontsize=8, framealpha=0.9)
+                   loc="upper left", bbox_to_anchor=(0.0, 0.88), fontsize=8)
     axes[0].set_ylabel("intersection (distance along arterial)")
     axes[0].set_yticks(x, [f"{i.timing.int_id}" for i in corridor.intersections])
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=140)
+    fig.savefig(path, dpi=300)
     plt.close(fig)
     return path

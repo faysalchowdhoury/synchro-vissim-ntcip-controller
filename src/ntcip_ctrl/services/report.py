@@ -21,6 +21,9 @@ ROWS = (
     ("side_street_delay_s", "Side-street delay (s/veh)", "{:.1f}"),
     ("arterial_left_delay_s", "Arterial left-turn delay (s/veh)", "{:.1f}"),
     ("network_delay_s", "All-movement stop-line delay (s/veh)", "{:.1f}"),
+    ("stops_per_veh", "All-movement stops per vehicle per signal", "{:.2f}"),
+    ("green_utilization", "Green utilization (used / displayed green)", "{:.2f}"),
+    ("max_v_c", "Highest lane-group v/c", "{:.2f}"),
 )
 
 

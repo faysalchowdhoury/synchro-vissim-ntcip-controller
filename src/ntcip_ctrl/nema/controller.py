@@ -15,7 +15,15 @@ Modes
 
 Barrier rule: phases on the same side of a barrier time concurrently in the two rings,
 and both rings must be ready to cross before either may. A ring that finishes early
-holds its last phase in green. If one ring has no demand in a barrier group, its through
+holds its last phase in green.
+
+Pedestrians: a push-button call is latched until a WALK is served. WALK then flashing
+DON'T WALK time at the start of green, and the green cannot terminate (gap-out, max-out,
+force-off or yield) until both have timed. A side-street WALK is served only if it fits
+before the force-off. Coordinated phases time a WALK every green (pedestrian recall), as
+do all pedestrian phases in ``fixed`` mode.
+
+If one ring has no demand in a barrier group, its through
 phase is brought up with the other ring's phase (**dual entry**).
 
 Local cycle time ``tc`` is referenced to the begin of green of the coordinated phases.
@@ -53,6 +61,7 @@ class _Ring:
     green_start_tc: float = 0.0
     ready: bool = False
     next_phase: int | None = None
+    ped: bool = False  # this green is timing WALK / flashing DON'T WALK
 
 
 @dataclass
@@ -84,12 +93,14 @@ class NemaController:
         self.gap: dict[int, float] = {p: 1e9 for p in timing.phases}
         self._calls: set[int] = set()
         self._locked: set[int] = set()  # detector memory: calls placed on non-green phases persist until served
+        self._ped: set[int] = set()  # latched push-button calls
         self.barrier = 0
         c1 = next(p for p in timing.ring1[0] if p in timing.coord_phases)
         c2 = next(p for p in timing.ring2[0] if p in timing.coord_phases)
         self.rings = [_Ring(0, timing.ring1, c1), _Ring(1, timing.ring2, c2)]
         for r in self.rings:
             self.stats[r.phase].services += 1
+            r.ped = self.params(r.phase).walk_s > 0
         # start at coordinated begin-of-green, then pre-roll with no demand so that the
         # controller is in its nominal state at t0
         tc0 = (t0 - timing.offset_s) % timing.cycle_s
@@ -115,6 +126,17 @@ class NemaController:
     def states(self) -> dict[int, str]:
         return {p: self.phase_state(p) for p in self.timing.phases}
 
+    def ped_state(self, phase: int) -> str:
+        """``"W"`` walk, ``"F"`` flashing don't walk, ``"D"`` steady don't walk."""
+        for r in self.rings:
+            if r.phase == phase and r.interval == "G" and r.ped:
+                pp = self.params(phase)
+                if r.timer < pp.walk_s - _EPS:
+                    return "W"
+                if r.timer < pp.ped_time_s - _EPS:
+                    return "F"
+        return "D"
+
     def greens(self) -> set[int]:
         return {r.phase for r in self.rings if r.interval == "G"}
 
@@ -130,7 +152,7 @@ class NemaController:
         if self.mode == "fixed" or phase in self.timing.coord_phases:
             return True
         rc = self.params(phase).recall
-        return rc in ("min", "max") or phase in self._calls or phase in self._locked
+        return rc in ("min", "max") or phase in self._calls or phase in self._locked or phase in self._ped
 
     def _force_off_elapsed(self, phase: int, start_tc: float) -> float:
         """Green time available from ``start_tc`` until the phase force-off (fixed force-off)."""
@@ -148,7 +170,10 @@ class NemaController:
         c = self.timing.cycle_s
         remaining = self._force_off_elapsed(phase, self.tc)
         span = (self.schedule[phase].green_end - self._yield_tc()) % c
-        return self.params(phase).min_green_s - _EPS <= remaining <= span + _EPS
+        pp = self.params(phase)
+        ped_only = phase in self._ped and not (phase in self._calls or phase in self._locked or pp.recall != "none")
+        needed = max(pp.min_green_s, pp.ped_time_s) if ped_only else pp.min_green_s
+        return needed - _EPS <= remaining <= span + _EPS
 
     def _yield_tc(self) -> float:
         return min(self.schedule[p].green_end for p in self.timing.coord_phases) % self.timing.cycle_s
@@ -158,10 +183,12 @@ class NemaController:
         pp = self.params(p)
         g = ring.timer
         fo = self._force_off_elapsed(p, ring.green_start_tc)
+        if ring.ped and g < pp.ped_time_s - _EPS:
+            return None
         if self.mode == "fixed":
             return TerminationReason.FORCE_OFF if g >= fo - _EPS else None
         if p in self.timing.coord_phases:
-            conflicting = any(q in self._calls or q in self._locked or self.params(q).recall != "none"
+            conflicting = any(q in self._calls or q in self._locked or q in self._ped or self.params(q).recall != "none"
                               for q in self.timing.phases if q not in self.timing.coord_phases)
             return TerminationReason.YIELD if (g >= fo - _EPS and conflicting) else None
         if g < pp.min_green_s - _EPS:
@@ -191,6 +218,12 @@ class NemaController:
         ring.ready = False
         ring.next_phase = None
         self._locked.discard(phase)
+        pp = self.params(phase)
+        always = self.mode == "fixed" or phase in self.timing.coord_phases
+        fits = always or self._force_off_elapsed(phase, self.tc) >= pp.ped_time_s - _EPS
+        ring.ped = pp.walk_s > 0 and (always or phase in self._ped) and fits
+        if ring.ped:
+            self._ped.discard(phase)
         self.stats[phase].services += 1
 
     def _cross_barrier(self) -> None:
@@ -216,17 +249,19 @@ class NemaController:
         for ring in self.rings:
             self._start_green(ring, next(p for p in ring.groups[0] if p in self.timing.coord_phases))
 
-    def step(self, calls: set[int], actuations: set[int]) -> None:
+    def step(self, calls: set[int], actuations: set[int], ped_calls: set[int] | None = None) -> None:
         """Advance one tick.
 
         Args:
             calls: phases with a vehicle call (presence on a stop-bar detector / waiting queue).
             actuations: phases whose detector was actuated during this tick (resets passage timers).
+            ped_calls: phases whose pedestrian push button was pressed during this tick.
         """
         dt = self.dt
         self._calls = set(calls)
         live_greens = self.greens()
         self._locked |= {p for p in calls if p in self.timing.phases and p not in live_greens}
+        self._ped |= {p for p in (ped_calls or ()) if p in self.timing.phases and self.params(p).walk_s > 0}
         for p in self.gap:
             self.gap[p] = 0.0 if (p in actuations) else self.gap[p] + dt
 

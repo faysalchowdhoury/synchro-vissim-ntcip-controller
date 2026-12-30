@@ -102,6 +102,15 @@ def simulate(
         groups.append(g)
         pending.append(heap)
 
+    # push-button calls use their own random stream so they do not disturb vehicle arrivals
+    ped_rng = np.random.default_rng([seed, 7919])
+    ped_times = [[(float(a), ph) for ph, pp in tm.phases.items() for a in _poisson(ped_rng, pp.ped_calls_ph, duration_s)]
+                 for tm in timings]
+    for events in ped_times:
+        heapq.heapify(events)
+    green_s: list[dict[int, float]] = [dict.fromkeys(g, 0.0) for g in groups]
+    departures: list[dict[int, int]] = [dict.fromkeys(g, 0) for g in groups]
+
     trip_start: dict[int, float] = {}
     trip_delay: dict[int, float] = {}
     trip_stops: dict[int, int] = {}
@@ -135,6 +144,8 @@ def simulate(
                     continue
                 interval, timer = st
                 onset = t - timer
+                if interval == "G" and t >= warmup_s:
+                    green_s[k][ph] += dt
                 while lg.queue:
                     arr, trip, on_green = lg.queue[0]
                     if interval == "G":
@@ -147,6 +158,8 @@ def simulate(
                     lg.queue.popleft()
                     lg.next_free = dep + lg.headway
                     delay = dep - arr
+                    if dep >= warmup_s:
+                        departures[k][ph] += 1
                     if arr >= warmup_s:
                         lg.records.append((arr, dep, trip, on_green))  # type: ignore[union-attr]
                     if trip >= 0:
@@ -167,10 +180,14 @@ def simulate(
                                 trip_delay.pop(trip)
                                 trip_stops.pop(trip)
             presence = {ph for ph, lg in g.items() if lg.queue}
-            ctrl.step(presence | actuated, actuated | presence)
+            pushed: set[int] = set()
+            while ped_times[k] and ped_times[k][0][0] < t_end:
+                pushed.add(heapq.heappop(ped_times[k])[1])
+            ctrl.step(presence | actuated, actuated | presence, pushed)
 
     # ---- tables
     rows = []
+    analysis_s = duration_s - warmup_s
     for k, (it, g) in enumerate(zip(ints, groups)):
         for ph, lg in g.items():
             rec = np.array(lg.records, dtype=float).reshape(-1, 4) if lg.records else np.empty((0, 4))
@@ -183,6 +200,11 @@ def simulate(
                 "stop_rate": float((delay > STOP_THRESHOLD_S).mean()) if delay.size else math.nan,
                 "arrivals_on_green": float(rec[:, 3].mean()) if delay.size else math.nan,
                 "residual_queue": len(lg.queue),
+                "green_s": green_s[k][ph],
+                "used_green_s": departures[k][ph] * lg.headway,
+                "green_utilization": departures[k][ph] * lg.headway / green_s[k][ph] if green_s[k][ph] else math.nan,
+                # v/c = served flow / (saturation flow x mean green-to-analysis-time ratio)
+                "v_c": (len(rec) / analysis_s) * lg.headway / (green_s[k][ph] / analysis_s) if green_s[k][ph] else math.nan,
             })
     movements = pd.DataFrame(rows)
     crow = []

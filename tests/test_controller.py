@@ -141,3 +141,49 @@ def test_invalid_timing_rejected() -> None:
         IntersectionTiming.model_validate(bad)
     with pytest.raises(ValidationError):
         PhaseParams(split_s=8, min_green_s=10, yellow_s=4, red_clear_s=1)
+
+
+def _with_ped(phase: int, walk: float = 7.0, clear: float = 14.0) -> IntersectionTiming:
+    t = eight_phase()
+    pp = t.phases[phase].model_copy(update={"walk_s": walk, "ped_clear_s": clear})
+    return IntersectionTiming.model_validate({**t.model_dump(), "phases": {**t.phases, phase: pp}})
+
+
+def test_ped_call_times_walk_then_clearance_before_gap_out() -> None:
+    ctrl = NemaController(_with_ped(4), "actuated", dt=DT)
+    states, peds = [], []
+    for i in range(1500):
+        ctrl.step(set(), set(), {4} if i == 300 else None)
+        states.append(ctrl.phase_state(4))
+        peds.append(ctrl.ped_state(4))
+    (a, b), = greens([{4: s} for s in states], 4)
+    assert b - a == pytest.approx(21.0, abs=0.15)  # no vehicles: WALK 7 + FDW 14, not the 8 s min green
+    assert peds.count("W") * DT == pytest.approx(7.0, abs=0.15)
+    assert peds.count("F") * DT == pytest.approx(14.0, abs=0.15)
+    assert all(s == "G" for s, p in zip(states, peds) if p != "D")
+
+
+def test_vehicle_only_call_gets_no_walk() -> None:
+    ctrl = NemaController(_with_ped(4), "actuated", dt=DT)
+    seen = set()
+    for i in range(1500):
+        calls = {4} if i == 300 else set()
+        ctrl.step(calls, calls)
+        seen.add(ctrl.ped_state(4))
+    assert seen == {"D"}
+
+
+def test_late_ped_call_waits_for_next_cycle() -> None:
+    # at 65 s only 16 s remain before phi4's force-off (81 s): not enough for 21 s of pedestrian time
+    ctrl = NemaController(_with_ped(4), "actuated", dt=DT)
+    walk_times = []
+    for i in range(2000):
+        ctrl.step(set(), set(), {4} if i == 650 else None)
+        if ctrl.ped_state(4) == "W":
+            walk_times.append((i + 1) * DT)
+    assert walk_times and walk_times[0] > 100
+
+
+def test_split_too_short_for_pedestrians_rejected() -> None:
+    with pytest.raises(ValidationError):
+        PhaseParams(split_s=20, min_green_s=8, yellow_s=4, red_clear_s=2, walk_s=7, ped_clear_s=14)

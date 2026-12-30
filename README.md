@@ -1,42 +1,44 @@
 # synchro-vissim-ntcip-controller
 
-**From a Synchro timing sheet to a running controller.** Parses Synchro UTDF files into
-typed NEMA TS2 dual-ring timing, emulates an actuated-coordinated controller
-(force-offs, gap-out, max-out, barrier hold, dual entry, call memory, early return), optimises
-corridor offsets two ways (bandwidth and simulated delay), evaluates them in closed loop,
-writes the result back to UTDF, and exposes each controller over **NTCIP 1202 / SNMPv1**.
-A Vissim COM bridge drives Vissim signal groups from the same controller code.
+**A signal operations toolkit: Synchro-style timing plan in, emulated NEMA dual-ring controller, corridor performance out.** It parses UTDF files, times all eight phases with ring-barrier, gap-out, max-out, force-off and pedestrian WALK / flashing DON'T WALK logic, optimises offsets, and exposes each controller over NTCIP 1202 (SNMP).
 
-**Headline (4-signal arterial, C = 100 s, 10 seeds, 1 h each):** delay-optimised offsets cut
-all-movement delay **20%** (25.8 → 20.6 s/veh, p < 0.001) versus the existing simultaneous plan.
-The textbook max-bandwidth plan produced a 41-s one-way green wave that **raised westbound
-delay 60%**. The emulated controller runs at **5.9 µs per 0.1-s tick**, and NTCIP status polls
-return in **0.41 ms p50 / 3.1 ms p99** over loopback UDP.
+**Study result (4-signal arterial, C = 100 s, 10 evaluation seeds of 1 h):** optimised offsets cut all-movement stop-line delay **21%** (27.5 to 21.7 s/veh) against all offsets at zero. Stops per vehicle **rose 10%** (0.66 to 0.73), because the search minimises delay only.
+
+> **Scope.** The corridor, volumes and timing plan are study inputs written for this project, not an agency export. Nothing here has been run in Synchro, Vissim or MaxTime, or on controller hardware. All results come from the bundled mesoscopic model.
+
+![Dual-ring barrier diagram](assets/fig1_ring_barrier_diagram.png)
+
+![Time-space diagram](assets/fig2_time_space_diagram.png)
+
+![Delay and stops before and after offset optimisation](assets/fig3_delay_vs_offset_optimization.png)
 
 ---
 
-## 1. Problem formulation
+## 1. Problem
 
-A retiming project is usually split across tools: Synchro (HCM capacity, splits, offsets),
-Vissim (operations), and the field controller (NTCIP). Each hand-off is a source of error:
-wrong reference phase, sequence or force-off mode. This repository puts all three in
-one tested code path:
+A retiming project is usually split across tools: Synchro (capacity, splits, offsets), Vissim (operations) and the field controller (NTCIP). Each hand-off can introduce errors: wrong reference phase, sequence, force-off mode or a split too short for pedestrians. This repository puts those steps in one tested code path.
 
-| Concern | Here |
-|---|---|
-| **Traffic engineering** | UTDF import/export, ring-barrier validation, HCM 7 lane-group delay and LOS, MAXBAND-style bandwidth, delay-based offset optimisation, closed-loop evaluation |
-| **ML / optimisation** | Simulation-based coordinate descent with common random numbers, separate tuning and evaluation seeds (no overfitting to the test seeds), paired significance tests |
-| **Systems** | Tick-based controller state machine (5.9 µs/tick), dependency-free BER/SNMP codec, asyncio UDP agent, FastAPI progression service, Docker Compose with one agent container per intersection |
+**Study corridor.** Four signals at 0, 420, 820 and 1,350 m, 40 mph, two arterial through lanes, lead-lead protected lefts. Arterial through volume is 930 to 1,050 vph per direction, side-street through 240 to 320 vph, lefts 50 to 100 vph.
 
-**Study corridor.** "Main Street": four signals at 0, 420, 820 and 1,350 m, 40 mph progression
-speed, two arterial through lanes, lead-lead protected lefts, common C = 100 s. The existing
-Synchro-style timing has all offsets at 0 (a simultaneous system, common in outdated plans).
-Volumes: arterial through 930–1,050 vph per direction, side streets 240–320 vph, lefts 60–100 vph.
+## Timing inputs and sources
 
-> Provenance: the UTDF file in `examples/` was written for this study. It follows Synchro's
-> documented combined-UTDF record layout, but no Synchro licence was available to round-trip it
-> through Synchro itself. The Vissim bridge is likewise untested without a Vissim licence. All
-> results come from the bundled closed-loop mesoscopic model.
+| Input | Value used | Basis |
+|---|---|---|
+| Walk | 7 s | MUTCD 11th Ed. §4I.06: at least 7 s (4 s allowed in some conditions) |
+| Flashing DON'T WALK, crossing the arterial (φ4, φ8) | 20 s | Assumed 70 ft crossing at 3.5 ft/s (§4I.06) |
+| Flashing DON'T WALK, crossing the side street (φ2, φ6) | 14 s | Assumed 48 ft crossing at 3.5 ft/s |
+| Buffer after flashing DON'T WALK | yellow + red, at least 5 s | §4I.06: at least 2 s |
+| Yellow change | 4.0 s | §4F.17: 3 to 6 s. Kinematic formula with t = 1.0 s, a = 10 ft/s², level grade, 40 mph gives 3.9 s |
+| Red clearance, through phases | 2.0 s | §4F.17: not over 6 s. (W + 20 ft) / speed gives 1.2 s (arterial) and 2.0 s (side street at an assumed 30 mph) |
+| Red clearance, left turns | 1.0 s | Study assumption |
+| Minimum green: arterial / side through / lefts | 15 / 8 / 5 s | Within the typical ranges of FHWA Signal Timing Manual (2008), Table 5-3 |
+| Passage time: through / lefts | 3.0 / 2.5 s | Study assumption |
+| Saturation flow: through / left | 1800 / 1700 veh/h/lane | Study assumption |
+| Volumes, spacing, splits, pedestrian calls (20/h per side-street crossing) | see `examples/`, `configs/` | Study assumptions |
+
+Sources: [MUTCD 11th Edition, Part 4](https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part4.pdf); [FHWA Traffic Signal Timing Manual, Ch. 5](https://ops.fhwa.dot.gov/publications/fhwahop08024/chapter5.htm) (2008 edition, since replaced by a second edition), which also gives the yellow and red clearance formula.
+
+The yellow value treats the posted 40 mph as the approach speed. With an 85th-percentile speed of 47 mph the same formula gives about 4.5 s.
 
 ---
 
@@ -64,27 +66,20 @@ flowchart LR
 
 ## 3. Methodology
 
-### 3.1 Controller (NEMA TS2, `nema/controller.py`)
+### 3.1 Controller (`nema/controller.py`)
 
-Local cycle time is referenced to the begin of green of the coordinated phases 2+6
-(Synchro "Referenced to: Begin of Green", reference phase 206):
+Local cycle time is referenced to the begin of green of the coordinated phases 2 and 6:
 
 $$t_c = (t - \text{offset}) \bmod C$$
 
-Each phase has a **fixed force-off** at the end of its nominal green, $FO_p$. A non-coordinated phase:
+Each phase has a **fixed force-off** at the end of its programmed green, $FO_p$. A non-coordinated phase:
 
-* starts only if it has a call (with locking detector memory) and its permissive window is open:
-  $g_{\min,p} \le (FO_p - t_c) \bmod C \le (FO_p - t_{yield}) \bmod C$;
-* terminates on **gap-out** (passage timer $\ge$ vehicle extension after min green), **max-out**, or
-  **force-off**, whichever comes first.
+* starts only if it has a vehicle or pedestrian call and its permissive window is open;
+* ends on **gap-out** (passage timer expired after minimum green), **max-out** or **force-off**, whichever comes first.
 
-The coordinated phases rest in green and yield at their force-off only if a conflicting call
-exists, so time not used by side streets returns to the arterial (**early return**).
-**Barrier rule:** the two rings cross a barrier together. A ring that finishes early holds its last
-phase green. If a ring has no demand in a barrier group, its through phase is served by **dual entry**.
+Coordinated phases rest in green and yield at their force-off only when a conflicting call exists, so unused side-street time returns to the arterial (**early return**). Both rings cross a barrier together. A ring with no demand in a barrier group is served by **dual entry**.
 
-Safety is property-tested: under 3,000 s of random calls, no barrier-A and barrier-B phases are
-ever non-red at the same time, and no ring shows two phases.
+**Pedestrians.** A push-button call is latched until served. The green cannot end until WALK and flashing DON'T WALK have timed. A side-street WALK is served only if it fits before the force-off; otherwise it waits for the next cycle. Coordinated phases time a WALK every green.
 
 ### 3.2 Bandwidth
 
@@ -104,15 +99,18 @@ stop-line delay (veh·h) from the closed-loop simulation, by coordinate descent 
 starting from the bandwidth solution. Every candidate is scored on the same two **tuning**
 seeds (common random numbers). The study then **evaluates** on ten different seeds.
 
-### 3.4 Closed-loop mesoscopic model (`corridor/meso.py`)
+### 3.4 Closed-loop corridor model (`corridor/meso.py`)
 
-Each lane group is a FIFO vertical queue that discharges at $3600/(s\cdot N)$ s/veh during the
-effective green: from 2 s after onset (start-up lost time, waived for vehicles that arrive
-moving) until 2 s into yellow. Queue presence places a detector call, and each arrival is an
-actuation. Arterial vehicles leave one stop line and reach the next after $d/v$, so platoons and
-offsets interact. Delay is stop-line queue delay, which is a lower bound on control delay.
+Each lane group is a FIFO vertical queue discharging at saturation headway from 2 s after green onset (waived for vehicles arriving on green) until 2 s into yellow. Queue presence places a call and each arrival is an actuation. Arterial vehicles leave one stop line and reach the next after distance / speed, so offsets matter.
 
-### 3.5 HCM 7 cross-check
+| Measure | Definition |
+|---|---|
+| Delay | Stop-line queue delay. It excludes deceleration and acceleration, so it is **less than HCM control delay** |
+| Stops | Share of vehicles delayed more than 1 s at a signal |
+| Green utilization | Departures x saturation headway / displayed green |
+| v/c | Served flow / (saturation flow x green share of time) |
+
+### 3.5 HCM cross-check
 
 $$d = d_1\,PF + d_2,\quad d_1=\frac{0.5\,C\,(1-g/C)^2}{1-\min(1,X)\,g/C},\quad PF=\frac{1-P}{1-g/C},\quad
 d_2 = 900T\Big[(X-1)+\sqrt{(X-1)^2+\tfrac{8kIX}{cT}}\Big]$$
@@ -123,68 +121,49 @@ using the simulated average green and share of arrivals on green ($P$).
 
 ## 4. Results
 
-Full report: [`results/main_street/RESULTS.md`](results/main_street/RESULTS.md). All plans are
-actuated-coordinated unless noted. Results are mean ± 95% CI over 10 seeds (1 h after a
-5-min warm-up), with paired t-tests against the existing plan (common random numbers).
+Full report: [`results/main_street/RESULTS.md`](results/main_street/RESULTS.md). Mean ± 95% CI over 10 seeds (1 h after a 5 min warm-up); percentages are against the zero-offset plan.
 
-### 4.1 Offsets and bandwidth
-
-| Plan | Offsets 101/102/103/104 (s) | EB band | WB band |
+| Plan | Offsets 101 to 104 (s) | EB band | WB band |
 |---|---|---|---|
-| Existing (simultaneous) | 0 / 0 / 0 / 0 | 0 s | 0 s |
-| Max bandwidth | 0 / 18 / 44 / 72 | **41 s** | 0 s |
-| Min delay (recommended) | 0 / 40 / 44 / 90 | 24 s | 10 s |
+| Before (simultaneous) | 0 / 0 / 0 / 0 | 0 s | 0 s |
+| Max bandwidth | 0 / 12 / 45 / 72 | 35 s | 0 s |
+| After (minimum delay) | 0 / 40 / 45 / 90 | 18 s | 10 s |
 
-![Time-space diagram](results/main_street/figures/time_space.png)
-
-### 4.2 Operations
-
-| Metric | Existing | Max bandwidth | **Min delay** | Min delay, pretimed |
+| Metric | Before | Max bandwidth | After | After, pretimed |
 |---|---|---|---|---|
-| EB delay per trip (s) | 80.2 ± 1.6 | 22.4 (−72%) | 35.0 (−56%) | 55.0 (−32%) |
-| WB delay per trip (s) | 70.6 ± 1.2 | 113.1 (**+60%**) | 58.2 (−18%) | 72.8 (+3%) |
-| EB / WB stops per trip | 2.18 / 2.04 | 1.02 / 3.03 | 2.03 / 2.60 | 2.58 / 2.93 |
-| Arterial arrivals on green | 0.53 | 0.59 | **0.66** | 0.56 |
-| Side-street delay (s/veh) | 40.3 | 40.6 (n.s.) | 40.6 (n.s.) | 36.4 (−10%) |
-| **All-movement delay (s/veh)** | 25.8 ± 0.4 | 24.0 (−7%) | **20.6 (−20%)** | 22.7 (−12%) |
-
-All changes are significant at p < 0.001 except where marked n.s. (side-street, p ≈ 0.47) and
-the pretimed WB change (p = 0.043).
+| All-movement delay (s/veh) | 27.5 ± 0.3 | 25.4 (-8%) | **21.7 (-21%)** | 24.5 (-11%) |
+| Stops per vehicle per signal | 0.66 ± 0.01 | 0.65 (-2%) | 0.73 (+10%) | 0.80 (+21%) |
+| EB delay per trip (s) | 90.5 ± 1.7 | 27.9 (-69%) | 57.8 (-36%) | 80.7 (-11%) |
+| WB delay per trip (s) | 93.0 ± 1.8 | 136.6 (+47%) | 58.3 (-37%) | 76.5 (-18%) |
+| EB stops per trip | 2.25 ± 0.04 | 1.16 (-48%) | 2.70 (+20%) | 3.20 (+42%) |
+| WB stops per trip | 2.33 ± 0.05 | 3.37 (+44%) | 2.62 (+12%) | 2.97 (+27%) |
+| Arterial arrivals on green | 0.50 | 0.54 | 0.60 | 0.49 |
+| Side-street delay (s/veh) | 35.2 ± 0.5 | 35.5 (n.s.) | 35.6 (n.s.) | 32.4 (-8%) |
+| Green utilization | 0.61 | 0.61 | 0.61 | 0.61 |
+| Highest lane-group v/c | 0.86 | 0.87 | 0.87 | 0.83 |
 
 **Engineering reading.**
 
-* **Bandwidth is not delay.** With spacings of 420/400/530 m, travel times of 23/22/30 s and C = 100 s,
-  this arterial cannot carry a wide two-way band. The bandwidth objective therefore spends everything
-  on one direction (41 s EB, 0 s WB), and westbound delay rises 60%.
-* **Minimising delay balances the corridor.** It gives up 17 s of EB band but buys a 10-s WB band,
-  lowers delay in both directions, and lifts arrivals on green from 53% to 66%. WB stops still rise
-  (2.04 → 2.60) even though WB delay falls. That trade-off should be shown to the agency.
-* **Actuation is worth about 2 s/veh here.** With the same offsets, pretimed control loses early
-  return: the arterial gets less green and side streets get more.
+* **Widest band is not least delay.** Maximising bandwidth gives a 35 s eastbound wave and no westbound band, and westbound trip delay rises 47%.
+* **Delay and stops disagree.** The minimum-delay plan lowers delay in both directions but adds stops. An agency that weights stops (fuel, rear-end crash exposure) should use a combined objective; that is not implemented here.
+* **Actuation helps.** With the same offsets, pretimed control is 2.8 s/veh worse.
+* **HCM agreement.** On coordinated phases HCM and simulated delay differ by 0.1 to 5.7 s. Side-street HCM values are 4 to 7 s higher, consistent with HCM including random overflow delay.
 
-### 4.3 HCM 7 vs. simulation (recommended plan)
+### 4.1 Performance (Windows laptop, Python 3.12)
 
-On coordinated phases, HCM delay (using simulated green and arrivals on green) and simulated delay
-agree within 0.0–1.8 s, for example 22.1 vs 21.0 s and 3.6 vs 1.8 s. On side streets, HCM is 8–15 s
-higher, as expected: the simulation excludes acceleration/deceleration delay, and HCM's $d_2$ adds
-random-arrival overflow. The full table is in `RESULTS.md`.
-
-### 4.4 Systems performance (Windows laptop, i5-1135G7, Python 3.12)
-
-| Operation | Result |
+| Operation | Measured |
 |---|---|
-| Controller tick (actuated, 8 phases) | 5.9 µs |
-| Bandwidth optimisation, 4 signals, 25 starts | 1.6 s |
-| Delay optimisation | 119 closed-loop evaluations (2 seeds × 1,500 s simulated each) |
-| SNMP GET, 3 varbinds, loopback (n = 2,000) | p50 0.41 ms, p95 1.0 ms, p99 3.1 ms |
+| Controller tick (actuated, 8 phases, pedestrians) | about 10 µs |
+| Bandwidth optimisation, 4 signals, 25 starts | 2.3 s |
+| SNMP GET, 3 varbinds, loopback (n = 2,000) | p50 0.61 ms, p99 1.7 ms |
 
 ---
 
 ## 5. NTCIP 1202 agent
 
-Objects served (asc node 1.3.6.1.4.1.1206.4.2.1): `phaseMinimumGreen`, `phasePassage`,
+Objects served (asc node 1.3.6.1.4.1.1206.4.2.1): `phaseWalk`, `phasePedestrianClear`, `phaseMinimumGreen`, `phasePassage`,
 `phaseMaximum1`, `phaseYellowChange`, `phaseRedClear` (read-write, validated against
-ring-barrier rules; an illegal value returns `badValue`), and `phaseStatusGroupReds/Yellows/Greens`
+ring-barrier rules; an illegal value returns `badValue`), and `phaseStatusGroupReds/Yellows/Greens/DontWalks/PedClears/Walks`
 (read-only bitmasks). GET, GETNEXT and SET are supported. The write community is required for SET,
 and wrong-community requests are dropped, as SNMPv1 agents do.
 
@@ -201,37 +180,39 @@ Check the OID suffixes against the vendor MIB before connecting to real hardware
 
 ```
 src/ntcip_ctrl/
-  timing/     models.py (Pydantic timing + validation), utdf.py, schedule.py, hcm.py, corridor_config.py
+  timing/     models.py, utdf.py, schedule.py, hcm.py, corridor_config.py
   nema/       controller.py (dual-ring actuated-coordinated state machine)
   corridor/   bandwidth.py, delay_opt.py, meso.py
-  ntcip/      ber.py (ASN.1 BER), mib.py (NTCIP 1202 objects), agent.py (asyncio agent + client)
-  vissim/     bridge.py (COM software-in-the-loop)
-  services/   study.py, report.py
+  ntcip/      ber.py, mib.py, agent.py
+  vissim/     bridge.py (COM software-in-the-loop, untested)
+  services/   study.py, report.py, figures.py
   api/        app.py (FastAPI)
   cli.py
-configs/corridor.yaml, examples/main_street_existing.utdf.csv, results/main_street/, docker/
-tests/        23 tests: controller timing and safety, UTDF round trip, bandwidth closed form, HCM, SNMP, API
+assets/  configs/  examples/  results/  tests/  docker/
 ```
 
-## 7. Reproduce
+## 7. Run it locally
+
+Python 3.11 or newer.
 
 ```bash
-python -m venv .venv && .venv/Scripts/activate        # Linux/macOS: source .venv/bin/activate
+python -m venv .venv
+.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt && pip install --no-deps -e .
-pytest
+pytest                            # 27 tests
+ntcip-ctrl study --workers 4      # optimise offsets, simulate 4 plans x 10 seeds (a few minutes)
+ntcip-ctrl figures                # rebuild assets/*.png
 ntcip-ctrl parse-utdf examples/main_street_existing.utdf.csv
-ntcip-ctrl optimize --write results/optimized.utdf.csv
-ntcip-ctrl study --workers 2                           # optimisers + 4 plans x 10 seeds
-docker compose -f docker/docker-compose.yml up --build # API :8000, agents udp/1161, udp/1162
+docker compose -f docker/docker-compose.yml up --build   # API and SNMP agents
 ```
 
 ## 8. Limitations
 
-* Mesoscopic vertical queues: no spillback between signals, no lane changing, no turning flows
-  feeding downstream links; right turns are dropped.
-* Fixed force-off mode only (no floating force-offs or permissive-period tables); no
-  pedestrian timing or transition/preemption logic.
-* The UTDF reader covers the Timeplans, Phases and Volume records used here.
+* Not validated against Synchro, Vissim, MaxTime, field counts or hardware. The UTDF reader and writer cover only the records used here.
+* Vertical queues: no spillback, lane changing or turning flows feeding downstream links; right turns are dropped.
+* Fixed force-offs only. No floating force-offs, walk rest, lead pedestrian interval, transition or preemption.
+* One demand period and one common cycle; splits are inputs and are not optimised.
+* The offset search is a coordinate descent on a 5 s grid, so it can stop at a local optimum.
 
 ## License
 

@@ -43,6 +43,13 @@ class PhaseParams(StrictModel):
     red_clear_s: float = Field(1.0, ge=0.0, le=6.0)
     recall: Recall = "none"
     dual_entry: bool = False
+    walk_s: float = Field(0.0, ge=0.0, le=60.0, description="pedestrian WALK interval; 0 = no pedestrian phase")
+    ped_clear_s: float = Field(0.0, ge=0.0, le=60.0, description="flashing DON'T WALK (pedestrian change)")
+    ped_calls_ph: float = Field(0.0, ge=0.0, description="push-button calls per hour")
+
+    @property
+    def ped_time_s(self) -> float:
+        return self.walk_s + self.ped_clear_s
 
     @property
     def green_s(self) -> float:
@@ -56,6 +63,8 @@ class PhaseParams(StrictModel):
     def _check(self) -> "PhaseParams":
         if self.green_s < self.min_green_s - 1e-9:
             raise ValueError(f"split {self.split_s}s leaves {self.green_s:.1f}s green < min green {self.min_green_s}s")
+        if self.walk_s > 0 and self.green_s < self.ped_time_s - 1e-9:
+            raise ValueError(f"green {self.green_s:.1f}s cannot time walk + pedestrian clearance {self.ped_time_s}s")
         return self
 
 

@@ -5,6 +5,7 @@ bandwidth    two-way bandwidth for the corridor's current (or given) offsets
 optimize     optimise offsets and write a new UTDF file
 simulate     one closed-loop corridor run
 study        full retiming study (4 scenarios x N seeds) + report
+figures      build the three README figures from a study run
 agent        run an NTCIP 1202 SNMP agent for one intersection
 snmp-get     query an agent (GET / GETNEXT walk of the status group)
 serve        start the progression API
@@ -79,6 +80,14 @@ def cmd_study(a: argparse.Namespace) -> int:
     summary = run_study(a.config, a.out, seeds=a.seeds, workers=a.workers, duration_s=a.duration, warmup_s=a.warmup)
     md = write_report(summary, Path(a.out) / summary["corridor"])
     print(md.read_text(encoding="utf-8"))
+    return 0
+
+
+def cmd_figures(a: argparse.Namespace) -> int:
+    from .services.figures import make_figures
+
+    for path in make_figures(_corridor(a), a.results, a.out):
+        print(path)
     return 0
 
 
@@ -171,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--duration", type=float, default=3900.0)
     s.add_argument("--warmup", type=float, default=300.0)
     s.set_defaults(func=cmd_study)
+
+    s = sub.add_parser("figures")
+    s.add_argument("--config", default="configs/corridor.yaml")
+    s.add_argument("--results", default="results/main_street")
+    s.add_argument("--out", default="assets")
+    s.set_defaults(func=cmd_figures)
 
     s = sub.add_parser("snmp-get")
     s.add_argument("--host", default="127.0.0.1")

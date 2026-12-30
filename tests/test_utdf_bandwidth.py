@@ -21,7 +21,8 @@ def test_parse_example_utdf() -> None:
     t = timings[101]
     assert t.cycle_s == 100 and t.coord_phases == (2, 6)
     assert t.ring1 == [[1, 2], [3, 4]] and t.ring2 == [[5, 6], [7, 8]]
-    assert t.phases[2].split_s == 47 and t.phases[2].recall == "max"
+    assert t.phases[2].split_s == 41 and t.phases[2].recall == "max"
+    assert t.phases[4].walk_s == 7 and t.phases[4].ped_clear_s == 20 and t.phases[4].ped_calls_ph == 20
     assert t.phases[1].passage_s == 2.5
     assert timings[102].ring1 == [[1, 2], [4]]
     assert vols[101][2] == 1050 and vols[101][1] == 100 and vols[101][4] == 300
